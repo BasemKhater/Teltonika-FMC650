@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard | Teltonika FMC650</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <h1>FMC650</h1>
+        <span>Heavy Duty · CAN Bus</span>
+      </div>
+      <nav class="sidebar-nav">
+        <a href="machines.html">Equipment list</a>
+        <a href="machine-dashboard.html" class="active">Dashboard</a>
+      </nav>
+      <div class="sidebar-user">
+        <span id="user-name">User</span>
+        <button type="button" class="btn-logout" id="btn-logout">Logout</button>
+      </div>
+    </aside>
+    <main class="main-content">
+      <a href="machines.html" class="back-link">← Back to equipment list</a>
+      <div class="dashboard-header">
+        <div class="dashboard-title">
+          <h1 id="machine-name">—</h1>
+          <span class="machine-status online" id="machine-status-badge">Online</span>
+        </div>
+      </div>
+      <p class="page-header" style="margin-top: -0.5rem;"><span id="machine-id"></span> · <span id="machine-location"></span></p>
+
+      <div id="alerts-panel-wrapper"></div>
+
+      <h2 class="section-title">Key metrics (live from device)</h2>
+      <div class="key-metrics" id="key-metrics"></div>
+
+      <h2 class="section-title">Operational &amp; diagnostic data (CAN)</h2>
+      <div class="params-grid" id="params-grid"></div>
+
+      <h2 class="section-title">Active fault codes &amp; severity</h2>
+      <div class="fault-codes-list" id="fault-codes"></div>
+
+      <h2 class="section-title">Location (GPS)</h2>
+      <div class="gps-card" id="gps-card"></div>
+
+      <h2 class="section-title">4G data transfer</h2>
+      <div class="params-grid" id="data-transfer-row"></div>
+
+      <p class="auth-hint" style="margin-top: 1rem; font-size: 0.8rem;" id="last-update"></p>
+    </main>
+  </div>
+  <script src="js/app.js"></script>
+  <script src="js/data.js"></script>
+  <script>
+    (function () {
+      var user = window.fmc650 && window.fmc650.requireAuth && window.fmc650.requireAuth();
+      if (!user) return;
+
+      document.getElementById('user-name').textContent = user.name || user.email;
+      document.getElementById('btn-logout').addEventListener('click', function () {
+        window.fmc650.logout();
+      });
+
+      var params = new URLSearchParams(window.location.search);
+      var machineId = params.get('id');
+      if (!machineId) {
+        try {
+          var storedId = sessionStorage.getItem('fmc650_selected_id');
+          if (storedId) {
+            machineId = storedId;
+          }
+        } catch (err) {}
+      }
+      if (!machineId) {
+        window.location.href = 'machines.html';
+        return;
+      }
+
+      var machine = window.fmc650.getMachineById(machineId);
+      if (!machine) {
+        document.getElementById('machine-name').textContent = 'Machine not found';
+        return;
+      }
+
+      document.getElementById('machine-name').textContent = machine.name;
+      document.getElementById('machine-id').textContent = machine.id;
+      document.getElementById('machine-location').textContent = machine.location || '—';
+      document.getElementById('machine-status-badge').textContent = machine.status === 'online' ? 'Online' : machine.status === 'alert' ? 'Alert' : 'Offline';
+      document.getElementById('machine-status-badge').className = 'machine-status ' + machine.status;
+
+      var readings = window.fmc650.getMachineReadings(machineId);
+      var alerts = window.fmc650.getMachineAlerts(machineId);
+
+      if (!readings) {
+        document.getElementById('key-metrics').innerHTML = '<div class="empty-state">No readings available for this machine.</div>';
+        return;
+      }
+
+      // —— Alerts & recommended actions panel ——
+      var alertsWrapper = document.getElementById('alerts-panel-wrapper');
+      if (alerts.length > 0) {
+        var panel = document.createElement('div');
+        panel.className = 'alerts-panel';
+        panel.innerHTML = '<h2 class="section-title">Alerts &amp; recommended actions</h2>';
+        var list = document.createElement('div');
+        list.className = 'alerts-list';
+        alerts.forEach(function (a) {
+          var item = document.createElement('div');
+          item.className = 'alert-item alert-item--' + a.type;
+          var icon = a.type === 'danger' ? '⚠️' : '🔔';
+          var actionHtml = a.action ? '<div class="alert-action"><strong>Recommended:</strong> ' + a.action + '</div>' : '';
+          item.innerHTML =
+            '<div class="alert-item-header">' + icon + ' <strong>' + a.title + '</strong></div>' +
+            '<div class="alert-message">' + a.message + '</div>' + actionHtml;
+          list.appendChild(item);
+        });
+        panel.appendChild(list);
+        alertsWrapper.appendChild(panel);
+      } else {
+        var noAlerts = document.createElement('div');
+        noAlerts.className = 'alerts-panel alerts-panel--ok';
+        noAlerts.innerHTML = '<div class="alert-badge success">✓ No current alerts – all parameters within normal range.</div>';
+        alertsWrapper.appendChild(noAlerts);
+      }
+
+      // —— Key metrics (prominent) ——
+      var keyData = [
+        { label: 'Engine RPM', value: readings.engineRpm, unit: 'rpm' },
+        { label: 'Coolant temp', value: readings.coolantTemp, unit: '°C' },
+        { label: 'Oil pressure', value: readings.oilPressure, unit: 'bar' },
+        { label: 'Fuel level', value: readings.fuelLevel, unit: '%' },
+        { label: 'Battery', value: readings.batteryVoltage, unit: 'V' },
+      ];
+      var keyEl = document.getElementById('key-metrics');
+      keyData.forEach(function (k) {
+        var card = document.createElement('div');
+        card.className = 'param-card param-card--key';
+        card.innerHTML =
+          '<div class="param-label">' + k.label + '</div>' +
+          '<div class="param-value param-value--key">' + k.value + ' <span class="param-unit">' + k.unit + '</span></div>';
+        keyEl.appendChild(card);
+      });
+
+      // —— All CAN parameters ——
+      var paramCards = [
+        { label: 'Engine RPM', value: readings.engineRpm, unit: 'rpm', status: readings.engineRpm > 2500 ? 'warn' : 'ok' },
+        { label: 'Engine hours', value: readings.engineHours.toFixed(1), unit: 'h', status: readings.engineHours >= 10000 ? 'warn' : 'ok' },
+        { label: 'Coolant temperature', value: readings.coolantTemp, unit: '°C', status: readings.coolantTemp >= 95 ? 'error' : readings.coolantTemp >= 90 ? 'warn' : 'ok' },
+        { label: 'Oil pressure', value: readings.oilPressure, unit: 'bar', status: readings.oilPressure < 2.5 ? 'error' : readings.oilPressure < 3 ? 'warn' : 'ok' },
+        { label: 'Fuel rate', value: readings.fuelRate, unit: 'L/h', status: 'ok' },
+        { label: 'Fuel level', value: readings.fuelLevel, unit: '%', status: readings.fuelLevel < 15 ? 'warn' : 'ok' },
+        { label: 'Battery voltage', value: readings.batteryVoltage, unit: 'V', status: readings.batteryVoltage < 23 ? 'warn' : 'ok' },
+        { label: 'Hydraulic pressure', value: readings.hydraulicPressure, unit: 'bar', status: 'ok' },
+        { label: 'Idle time', value: readings.idleTimeMinutes, unit: 'min', status: 'ok' },
+        { label: 'PTO status', value: readings.ptoStatus === 'active' ? 'Active' : 'Inactive', unit: '', status: 'ok' },
+        { label: 'Boom operation status', value: readings.boomStatus === 'extended' ? 'Extended' : readings.boomStatus === 'retracted' ? 'Retracted' : readings.boomStatus, unit: '', status: 'ok' },
+        { label: 'Load / overload status', value: readings.loadStatus === 'overload' ? 'Overload' : readings.loadStatus === 'normal' ? 'Normal' : readings.loadStatus, unit: '', status: readings.loadStatus === 'overload' ? 'error' : 'ok' },
+        { label: 'Fault severity status', value: readings.faultSeverity === 'high' ? 'High' : readings.faultSeverity === 'medium' ? 'Medium' : readings.faultSeverity === 'low' ? 'Low' : 'None', unit: '', status: readings.faultSeverity === 'high' ? 'error' : readings.faultSeverity === 'medium' ? 'warn' : 'ok' },
+      ];
+
+      var grid = document.getElementById('params-grid');
+      paramCards.forEach(function (p) {
+        var card = document.createElement('div');
+        card.className = 'param-card' + (p.status === 'warn' ? ' warning' : '') + (p.status === 'error' ? ' danger' : '');
+        var statusText = p.status === 'ok' ? 'OK' : p.status === 'warn' ? 'Caution' : 'Fault';
+        card.innerHTML =
+          '<div class="param-label">' + p.label + '</div>' +
+          '<div class="param-value">' + p.value + (p.unit ? ' <span class="param-unit">' + p.unit + '</span>' : '') + '</div>' +
+          '<div class="param-status ' + p.status + '">' + statusText + '</div>';
+        grid.appendChild(card);
+      });
+
+      var faultEl = document.getElementById('fault-codes');
+      if (readings.faultCodes && readings.faultCodes.length > 0) {
+        faultEl.innerHTML =
+          '<table><thead><tr><th>Code</th><th>Description</th><th>Severity</th></tr></thead><tbody>' +
+          readings.faultCodes.map(function (f) {
+            var sev = f.severity === 'high' ? 'high' : f.severity === 'medium' ? 'medium' : 'low';
+            var sevText = f.severity === 'high' ? 'High' : f.severity === 'medium' ? 'Medium' : 'Low';
+            return '<tr><td>' + f.code + '</td><td>' + f.desc + '</td><td class="severity-' + sev + '">' + sevText + '</td></tr>';
+          }).join('') +
+          '</tbody></table>';
+      } else {
+        faultEl.innerHTML = '<div class="empty-state">No active fault codes</div>';
+      }
+
+      var gps = document.getElementById('gps-card');
+      gps.innerHTML =
+        '<div class="gps-row">' +
+          '<span><strong>Latitude:</strong> ' + readings.gpsLat + '°</span>' +
+          '<span><strong>Longitude:</strong> ' + readings.gpsLon + '°</span>' +
+          '<span><strong>Speed:</strong> ' + (readings.gpsSpeed != null ? readings.gpsSpeed : 0) + ' km/h</span>' +
+          '<span><strong>Heading:</strong> ' + (readings.gpsHeading != null ? readings.gpsHeading : 0) + '°</span>' +
+        '</div>';
+
+      var dataRow = document.getElementById('data-transfer-row');
+      dataRow.innerHTML =
+        '<div class="param-card">' +
+          '<div class="param-label">4G data transfer</div>' +
+          '<div class="param-value">' + (readings.dataTransfer4g === 'connected' ? 'Connected' : readings.dataTransfer4g) + '</div>' +
+          '<div class="param-status ok">' + (readings.dataTransfer4g === 'connected' ? 'OK' : '—') + '</div>' +
+        '</div>';
+
+      document.getElementById('last-update').textContent = 'Last update: ' + (readings.lastUpdate ? new Date(readings.lastUpdate).toLocaleString() : '—');
+    })();
+  </script>
+</body>
+</html>
